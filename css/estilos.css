@@ -260,3 +260,18 @@ form.arrastrando { outline: 2px dashed var(--accent); outline-offset: 4px; backg
 .titulo-actividad h2 { margin: 0 0 6px; }
 .titulo-actividad .link { font-size: 13px; padding: 0; }
 .historial li.cambio { color: var(--muted); font-size: 12.5px; }
+
+/* Orden nuevo: Mi día / Equipo / Avisos */
+.seccion { font-size: 16px; margin: 22px 0 10px; }
+.bloque-vencidas { background: #fff7ed; border: 1px solid #fed7aa; border-radius: var(--radius); padding: 14px 16px; margin-bottom: 8px; }
+.bloque-vencidas h2 { margin: 0 0 4px; color: #9a3412; display: flex; align-items: center; gap: 8px; }
+.bloque-vencidas .meta { margin: 0 0 10px; }
+.bloque-vencidas .vacio { background: #fff; }
+.filtros { position: relative; }
+.filtros > summary { list-style: none; cursor: pointer; user-select: none; display: inline-block; }
+.filtros > summary::-webkit-details-marker { display: none; }
+.filtros[open] > summary { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.filtros-cuerpo { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; width: 100%; }
+.filtros[open] { flex-basis: 100%; }
+.filtros-cuerpo select { width: auto; flex: 0 1 190px; }
+@media (max-width: 820px) { .filtros-cuerpo select { flex: 1 1 45%; } }

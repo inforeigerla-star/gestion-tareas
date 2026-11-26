@@ -1,5 +1,18 @@
 # Gestión de Tareas — Etapas 1, 2 y 3
 
+## Menú (ordenado el 26/11/2026)
+
+| Menú | Qué muestra |
+|---|---|
+| **+ Crear tarea** | Formulario de tarea o aviso |
+| **Mi día** (número rojo = tus vencidas) | Arriba: **⚠ Vencidas — revisar sí o sí** (tus tareas con fecha/hora ya pasada, con "⏰ Reprogramar"). Abajo: **Mis tareas abiertas** (sin repetir las de arriba) |
+| **Equipo** | Contadores del equipo (pendientes, en proceso, en espera, vencidas, próximas, realizadas 7 días) + todas las tareas agrupadas por prioridad. Filtros plegados en "Filtros ▾" |
+| **Realizadas** | Tareas terminadas |
+| **🔔 Avisos** (número = sin leer) | Asignaciones, comentarios, vencimientos, tareas realizadas. "Marcar todos como leídos". Preferencia de aviso previo |
+| **Administración** | Usuarios · Categorías (solo administrador) |
+
+Las direcciones viejas siguen funcionando: `#/inicio`, `#/mias` y `#/alertas` llevan a **Mi día**; `#/todas` lleva a **Equipo** (con sus filtros). Cada pantalla recuerda sus propios filtros.
+
 ## Qué hace esta versión
 
 - Cada persona entra con su correo y su contraseña. El primer usuario que se registra queda como **administrador**. Los demás quedan **pendientes** hasta que el administrador los activa.

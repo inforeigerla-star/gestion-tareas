@@ -25,7 +25,8 @@
   const S = {
     session: null, yo: null,
     perfiles: [], categorias: [], tareas: [], eventos: [], alertas: [],
-    filtros: { q: "", estado: "", responsable: "", categoria: "", prioridad: "", venc: "" },
+    // Cada pantalla recuerda sus propios filtros (un filtro puesto en Equipo no esconde nada en Mi día)
+    filtrosPor: Object.fromEntries(["todas", "mias", "realizadas"].map((k) => [k, { q: "", estado: "", responsable: "", categoria: "", prioridad: "", venc: "" }])),
     orden: (() => { try { return localStorage.getItem("orden") || "nuevas"; } catch { return "nuevas"; } })(),
     vista: (() => { try { return localStorage.getItem("vista") || "prioridad"; } catch { return "prioridad"; } })(),
     plegadas: (() => { try { return new Set(JSON.parse(localStorage.getItem("plegadas") || "[]")); } catch { return new Set(); } })(),
@@ -144,7 +145,7 @@
     const { error } = await sb.auth.updateUser({ password: f.p1.value });
     if (error) { msg.textContent = errorMsg(error); return; }
     recuperando = false; f.reset();
-    history.replaceState(null, "", location.pathname + "#/inicio");
+    history.replaceState(null, "", location.pathname + "#/mi-dia");
     const { data } = await sb.auth.getSession();
     toast("Contraseña actualizada");
     if (data.session) iniciarSesion(data.session); else mostrar("#pantalla-login");
@@ -244,7 +245,7 @@
     const ruta = location.hash.replace(/^#\//, "").split(/[/?]/)[0] || "inicio";
     const activo = document.activeElement;
     const escribiendo = activo && /INPUT|TEXTAREA|SELECT/.test(activo.tagName);
-    if (!escribiendo && !$("#modal").open && ["alertas", "inicio", "todas", "mias"].includes(ruta)) router(true);
+    if (!escribiendo && !$("#modal").open && ["mi-dia", "equipo"].includes(ruta)) router(true);
   }, 60 * 1000);
   function programarRecarga() {
     clearTimeout(recargaTimer);
@@ -258,12 +259,12 @@
   }
 
   function actualizarBadges() {
-    const mias = S.tareas.filter((t) => t.assigned_to === S.yo?.id && t.status !== "realizado").length;
-    $("#badge-mias").textContent = mias || "";
-    const sinLeer = recordatoriosVencidos().length;
-    $("#badge-alertas").textContent = sinLeer || "";
-    $("#badge-alertas-menu").textContent = sinLeer || "";
-    document.title = (sinLeer ? `(${sinLeer}) ` : "") + "Gestión de Tareas";
+    const vencidas = recordatoriosVencidos().length;
+    $("#badge-midia").textContent = vencidas || "";
+    const avisos = S.alertas.filter((a) => !a.read_at).length;
+    $("#badge-alertas").textContent = avisos || "";
+    $("#badge-avisos-menu").textContent = avisos || "";
+    document.title = (vencidas ? `(${vencidas}) ` : "") + "Gestión de Tareas";
     const pend = S.perfiles.filter((p) => !p.active).length;
     $("#badge-pend").textContent = S.yo?.role === "admin" && pend ? pend : "";
   }
@@ -274,69 +275,83 @@
 
   function router(soloRedibujar = false) {
     if (!S.yo?.active) return;
-    const [ruta, param] = (location.hash.replace(/^#\//, "").split("?")[0] || "inicio").split("/");
-    document.querySelectorAll(".sidebar a").forEach((a) => a.classList.toggle("activo", a.dataset.ruta === ruta));
+    const [ruta, param] = (location.hash.replace(/^#\//, "").split("?")[0] || "mi-dia").split("/");
+    // Las direcciones viejas siguen funcionando: llevan al lugar nuevo (conservando filtros)
+    const ALIAS = { inicio: "mi-dia", mias: "mi-dia", alertas: "mi-dia", todas: "equipo" };
+    if (ALIAS[ruta]) {
+      const q = location.hash.includes("?") ? "?" + location.hash.split("?")[1] : "";
+      location.replace("#/" + ALIAS[ruta] + q);
+      return;
+    }
+    const marcada = ruta === "tarea" ? "mi-dia" : ruta;
+    document.querySelectorAll(".sidebar a").forEach((a) => a.classList.toggle("activo", a.dataset.ruta === marcada));
     $("#sidebar").classList.remove("abierto");
     if (!soloRedibujar && !$("#modal").open) S.selector = null;
-    const vistas = { inicio: vistaInicio, todas: () => vistaLista("todas"), mias: () => vistaLista("mias"), realizadas: () => vistaLista("realizadas"), nueva: vistaNueva, alertas: vistaAlertas, usuarios: vistaUsuarios, categorias: vistaCategorias };
+    const vistas = { "mi-dia": vistaMiDia, equipo: () => vistaLista("todas"), realizadas: () => vistaLista("realizadas"), nueva: vistaNueva, avisos: vistaAvisos, usuarios: vistaUsuarios, categorias: vistaCategorias };
     if (ruta === "nueva" && soloRedibujar) return; // no borrar lo que se está escribiendo
-    (vistas[ruta] || vistaInicio)();
+    (vistas[ruta] || vistaMiDia)();
     if (ruta === "tarea" && param && !soloRedibujar) abrirTarea(Number(param));
     if ($("#modal").open && soloRedibujar && S.tareaAbierta) refrescarActividad(S.tareaAbierta);
   }
 
-  // ---------- Vista: Inicio ----------
-  function vistaInicio() {
+  // ---------- Contadores del equipo (antes en Inicio; mismo cálculo) ----------
+  function htmlContadores() {
     const abiertas = S.tareas.filter((t) => t.status !== "realizado");
     const cuenta = (fn) => S.tareas.filter(fn).length;
     const hace7 = Date.now() - 7 * 864e5;
-    const realizadasRecientes = S.tareas.filter((t) => t.status === "realizado" && new Date(t.completed_at) > hace7)
-      .sort((a, b) => b.completed_at.localeCompare(a.completed_at));
+    const realizadasRecientes = S.tareas.filter((t) => t.status === "realizado" && new Date(t.completed_at) > hace7);
     const vencidas = abiertas.filter((t) => vencimiento(t) === "vencida");
     const proximas = abiertas.filter((t) => vencimiento(t) === "proxima");
     const stat = (cls, n, l, href) => `<a class="stat ${cls}" href="${href}"><div class="n">${n}</div><div class="l">${l}</div></a>`;
-
-    $("#contenido").innerHTML = `
-      <h1>Hola, ${esc(S.yo.full_name.split(" ")[0])}</h1>
-      <div class="stats">
-        ${stat("pendiente", cuenta((t) => t.status === "pendiente"), "Pendientes", "#/todas?estado=pendiente")}
-        ${stat("en_proceso", cuenta((t) => t.status === "en_proceso"), "En proceso", "#/todas?estado=en_proceso")}
-        ${stat("en_espera", cuenta((t) => t.status === "en_espera"), "En espera de respuesta", "#/todas?estado=en_espera")}
-        ${stat("vencidas", vencidas.length, "Vencidas", "#/todas?venc=vencida")}
-        ${stat("proximas", proximas.length, "Próximas a vencer", "#/todas?venc=proxima")}
+    return `
+      <div class="stats" aria-label="Contadores del equipo">
+        ${stat("pendiente", cuenta((t) => t.status === "pendiente"), "Pendientes", "#/equipo?estado=pendiente")}
+        ${stat("en_proceso", cuenta((t) => t.status === "en_proceso"), "En proceso", "#/equipo?estado=en_proceso")}
+        ${stat("en_espera", cuenta((t) => t.status === "en_espera"), "En espera de respuesta", "#/equipo?estado=en_espera")}
+        ${stat("vencidas", vencidas.length, "Vencidas del equipo", "#/equipo?venc=vencida")}
+        ${stat("proximas", proximas.length, "Próximas a vencer", "#/equipo?venc=proxima")}
         ${stat("realizado", realizadasRecientes.length, "Realizadas (7 días)", "#/realizadas")}
-      </div>
-      <h2>Requieren atención</h2>
-      <div class="lista" id="lista-atencion"></div>`;
-    const atencion = [...vencidas, ...proximas, ...abiertas.filter((t) => t.priority === "urgente" && !vencimiento(t)?.match(/vencida|proxima/))]
-      .filter((t, i, arr) => arr.indexOf(t) === i).slice(0, 10);
-    pintarLista($("#lista-atencion"), atencion, "Nada urgente ni vencido. 👌");
+      </div>`;
+  }
+
+  // ---------- Mi día: vencidas (revisar sí o sí) + mis tareas abiertas ----------
+  function vistaMiDia() {
+    const venc = recordatoriosVencidos();
+    vistaLista("mias", `
+      <h1>Mi día</h1>
+      <section class="bloque-vencidas">
+        <h2>⚠ Vencidas — revisar sí o sí ${venc.length ? `<span class="grupo-n">${venc.length}</span>` : ""}</h2>
+        <p class="meta">Tus tareas cuya fecha y hora límite ya pasó. Terminala o reprogramala: si la pasás para más adelante, desaparece y vuelve sola cuando llegue la nueva hora.</p>
+        <div class="lista" id="mi-vencidas"></div>
+      </section>`);
+    pintarVencidas($("#mi-vencidas"), venc);
   }
 
   // ---------- Vista: listas ----------
-  function leerFiltrosDeURL() {
+  function leerFiltrosDeURL(F) {
     const qs = new URLSearchParams(location.hash.split("?")[1] || "");
     if ([...qs.keys()].length) {
-      Object.keys(S.filtros).forEach((k) => (S.filtros[k] = qs.get(k) || ""));
+      Object.keys(F).forEach((k) => (F[k] = qs.get(k) || ""));
       history.replaceState(null, "", location.hash.split("?")[0]);
     }
   }
 
-  function vistaLista(tipo) {
-    if (location.hash.includes("?")) leerFiltrosDeURL();
-    const F = S.filtros;
-    const titulos = { todas: "Todas las tareas", mias: "Mis tareas", realizadas: "Realizadas" };
+  function vistaLista(tipo, antes = "") {
+    const F = S.filtrosPor[tipo];
+    if (location.hash.includes("?")) leerFiltrosDeURL(F);
+    const rehacer = () => (tipo === "mias" ? vistaMiDia() : vistaLista(tipo));
+    const encabezado = {
+      todas: `<h1>Equipo</h1>${htmlContadores()}<h2 class="seccion">Todas las tareas</h2>`,
+      mias: `<h2 class="seccion">Mis tareas abiertas</h2>`,
+      realizadas: `<h1>Realizadas</h1>`,
+    }[tipo];
+    const nFiltros = ["estado", "responsable", "categoria", "prioridad", "venc"].filter((k) => F[k]).length;
     const opts = (arr, sel, vacio) => `<option value="">${vacio}</option>` + arr.map(([v, l]) => `<option value="${esc(v)}" ${String(sel) === String(v) ? "selected" : ""}>${esc(l)}</option>`).join("");
 
-    $("#contenido").innerHTML = `
-      <h1>${titulos[tipo]}</h1>
+    $("#contenido").innerHTML = `${antes}
+      ${encabezado}
       <div class="toolbar">
         <input type="search" id="f-q" placeholder="Buscar por título o descripción (proveedor, cliente, n.º de factura…)" value="${esc(F.q)}">
-        ${tipo === "realizadas" ? "" : `<select id="f-estado">${opts(ESTADOS.filter(([v]) => v !== "realizado"), F.estado, "Todos los estados abiertos")}</select>`}
-        ${tipo === "mias" ? "" : `<select id="f-responsable">${opts([["__none", "Sin asignar"], ...miembrosActivos().map((p) => [p.id, p.full_name])], F.responsable, "Todos los responsables")}</select>`}
-        <select id="f-categoria">${opts(S.categorias.map((c) => [c.id, c.name]), F.categoria, "Todas las categorías")}</select>
-        <select id="f-prioridad">${opts(PRIORIDADES, F.prioridad, "Todas las prioridades")}</select>
-        ${tipo === "realizadas" ? "" : `<select id="f-venc">${opts([["vencida", "Vencidas"], ["proxima", "Próximas a vencer"], ["sin", "Sin fecha límite"]], F.venc, "Cualquier vencimiento")}</select>`}
         ${tipo === "realizadas" ? "" : `<select id="f-orden" title="Orden">
           <option value="nuevas" ${S.orden === "nuevas" ? "selected" : ""}>Orden: más nuevas primero</option>
           <option value="urgencia" ${S.orden === "urgencia" ? "selected" : ""}>Orden: por urgencia</option>
@@ -346,14 +361,28 @@
           <option value="categoria" ${S.vista === "categoria" ? "selected" : ""}>Vista: por categoría</option>
           <option value="lista" ${S.vista === "lista" ? "selected" : ""}>Vista: lista simple</option>
         </select>` : ""}
+        <details class="filtros" id="f-panel" ${S.filtrosAbiertos || nFiltros ? "open" : ""}>
+          <summary class="btn sm">Filtros${nFiltros ? ` (${nFiltros})` : ""} ▾</summary>
+          <div class="filtros-cuerpo">
+        ${tipo === "realizadas" ? "" : `<select id="f-estado">${opts(ESTADOS.filter(([v]) => v !== "realizado"), F.estado, "Todos los estados abiertos")}</select>`}
+        ${tipo === "mias" ? "" : `<select id="f-responsable">${opts([["__none", "Sin asignar"], ...miembrosActivos().map((p) => [p.id, p.full_name])], F.responsable, "Todos los responsables")}</select>`}
+        <select id="f-categoria">${opts(S.categorias.map((c) => [c.id, c.name]), F.categoria, "Todas las categorías")}</select>
+        <select id="f-prioridad">${opts(PRIORIDADES, F.prioridad, "Todas las prioridades")}</select>
+        ${tipo === "realizadas" ? "" : `<select id="f-venc">${opts([["vencida", "Vencidas"], ["proxima", "Próximas a vencer"], ["sin", "Sin fecha límite"]], F.venc, "Cualquier vencimiento")}</select>`}
         ${Object.values(F).some(Boolean) ? '<button class="btn sm" id="f-limpiar">Limpiar filtros</button>' : ""}
+          </div>
+        </details>
       </div>
       <div class="lista" id="lista"></div>`;
 
     const pintar = () => {
       const q = F.q.trim().toLowerCase();
       let ts = S.tareas.filter((t) => (tipo === "realizadas" ? t.status === "realizado" : t.status !== "realizado"));
-      if (tipo === "mias") ts = ts.filter((t) => t.assigned_to === S.yo.id);
+      if (tipo === "mias") {
+        // En Mi día no se repiten abajo las que ya están arriba como vencidas
+        const yaArriba = new Set(recordatoriosVencidos().map((t) => t.id));
+        ts = ts.filter((t) => t.assigned_to === S.yo.id && !yaArriba.has(t.id));
+      }
       if (q) ts = ts.filter((t) => (t.title + " " + t.description + " #" + t.id).toLowerCase().includes(q));
       if (F.estado && tipo !== "realizadas") ts = ts.filter((t) => t.status === F.estado);
       if (F.responsable && tipo !== "mias") ts = ts.filter((t) => (F.responsable === "__none" ? !t.assigned_to : t.assigned_to === F.responsable));
@@ -364,11 +393,11 @@
       if (tipo === "realizadas") ts.sort((a, b) => (b.completed_at || "").localeCompare(a.completed_at || ""));
       else if (S.orden === "urgencia") ts.sort(ordenAbiertas);
       else ts.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
-      const vacio = tipo === "mias" ? "No tenés tareas abiertas asignadas." : "No hay tareas con estos filtros.";
+      const vacio = tipo === "mias" ? "No tenés otras tareas abiertas asignadas." : "No hay tareas con estos filtros.";
       if (tipo === "todas" && S.vista !== "lista" && ts.length) pintarAgrupado($("#lista"), ts, S.vista);
       else pintarLista($("#lista"), ts, vacio);
     };
-    const enlazar = (id, key) => { const el = $(id); if (el) el.addEventListener(el.type === "search" ? "input" : "change", () => { F[key] = el.value; if (key !== "q") vistaLista(tipo); else pintar(); }); };
+    const enlazar = (id, key) => { const el = $(id); if (el) el.addEventListener(el.type === "search" ? "input" : "change", () => { F[key] = el.value; if (key !== "q") rehacer(); else pintar(); }); };
     enlazar("#f-q", "q"); enlazar("#f-estado", "estado"); enlazar("#f-responsable", "responsable");
     enlazar("#f-categoria", "categoria"); enlazar("#f-prioridad", "prioridad"); enlazar("#f-venc", "venc");
     $("#f-agrupar")?.addEventListener("change", (ev) => {
@@ -381,7 +410,8 @@
       try { localStorage.setItem("orden", S.orden); } catch { /* sin almacenamiento */ }
       pintar();
     });
-    $("#f-limpiar")?.addEventListener("click", () => { Object.keys(F).forEach((k) => (F[k] = "")); vistaLista(tipo); });
+    $("#f-limpiar")?.addEventListener("click", () => { Object.keys(F).forEach((k) => (F[k] = "")); rehacer(); });
+    $("#f-panel")?.addEventListener("toggle", (ev) => { S.filtrosAbiertos = ev.target.open; });
     pintar();
   }
 
@@ -584,7 +614,7 @@
       else toast("Tarea creada");
       await cargarTodo();
       S.resaltar = data.id;
-      location.hash = data.assigned_to === S.yo.id ? "#/mias" : "#/todas";
+      location.hash = data.assigned_to === S.yo.id ? "#/mi-dia" : "#/equipo";
     });
   }
 
@@ -786,7 +816,7 @@
   $("#modal").addEventListener("close", () => {
     S.tareaAbierta = null;
     S.selector = location.hash.startsWith("#/nueva") ? S.selectorNueva : null;
-    if (location.hash.startsWith("#/tarea")) history.replaceState(null, "", "#/todas");
+    if (location.hash.startsWith("#/tarea")) history.replaceState(null, "", "#/mi-dia");
   });
 
   async function refrescarActividad(id) {
@@ -912,30 +942,9 @@
     return null;
   }
 
-  function vistaAlertas() {
-    const vencidas = recordatoriosVencidos();
-    const avisosSinLeer = S.alertas.filter((a) => !a.read_at);
-    $("#contenido").innerHTML = `
-      <div class="titulo-fila">
-        <h1>Recordatorios vencidos</h1>
-      </div>
-      <p class="meta" style="margin:-8px 0 14px">Tareas tuyas cuya fecha y hora límite ya pasó. Terminala o reprogramala: si la pasás para más adelante, desaparece y vuelve a aparecer cuando llegue la nueva hora.</p>
-      <div class="lista" id="al-lista"></div>
-      <p class="meta" style="margin-top:14px"><button class="link" id="al-historial">${S.verHistorialAlertas ? "Ocultar avisos" : `Ver avisos (asignaciones, comentarios…)${avisosSinLeer.length ? ` · ${avisosSinLeer.length} sin leer` : ""}`}</button></p>
-      <div id="al-avisos"></div>
-      <div class="card ajustes">
-        <h2>Aviso previo</h2>
-        <label style="margin:0">Avisarme antes de que venzan las tareas que tengo asignadas
-          <select id="al-dias" style="max-width:260px">
-            ${[[0, "el mismo día que vencen"], [1, "1 día antes"], [2, "2 días antes"], [3, "3 días antes"], [5, "5 días antes"], [7, "7 días antes"]]
-              .map(([v, l]) => `<option value="${v}" ${S.yo.remind_days === v ? "selected" : ""}>${l}</option>`).join("")}
-          </select>
-        </label>
-      </div>`;
-
-    // Lista de vencidas, con el mismo formato que el resto de la app + "Reprogramar"
-    const cont = $("#al-lista");
-    pintarLista(cont, vencidas, "No tenés recordatorios vencidos. 👌");
+  // Lista de vencidas con el botón "Reprogramar" (se usa en Mi día)
+  function pintarVencidas(cont, vencidas) {
+    pintarLista(cont, vencidas, "No tenés tareas vencidas. 👌");
     cont.querySelectorAll(".tarea").forEach((el) => {
       const id = Number(el.dataset.id);
       const sel = document.createElement("select");
@@ -953,28 +962,40 @@
         if (error) { toast(errorMsg(error), true); sel.value = ""; return; }
         Object.assign(t, cambio);
         toast(`Reprogramada para el ${fFecha(cambio.due_date)} a las ${cambio.due_time}`);
-        actualizarBadges(); vistaAlertas();
+        actualizarBadges(); router(true);
       });
     });
+  }
 
-    // Avisos guardados (historial), a pedido
-    if (S.verHistorialAlertas) {
-      $("#al-avisos").innerHTML = `
-        ${avisosSinLeer.length ? '<div class="acciones" style="justify-content:flex-start;margin:0 0 8px"><button class="btn sm" id="al-todas">Marcar avisos como leídos</button></div>' : ""}
-        <div class="lista">${S.alertas.map((a) => `
-          <div class="alerta ${a.read_at ? "leida" : ""} k-${a.kind}" data-id="${a.id}" data-task="${a.task_id ?? ""}">
-            <span class="ico">${iconoAlerta[a.kind] || "🔔"}</span>
-            <div><div class="msg">${esc(a.message)}</div>
-              <div class="cuando">${fFechaHora(a.created_at)}${a.actor ? " · " + esc(nombre(a.actor)) : ""}</div></div>
-            ${a.read_at ? "" : '<span class="punto" title="Sin leer"></span>'}
-          </div>`).join("") || '<div class="vacio">No hay avisos.</div>'}</div>`;
-      $("#al-todas")?.addEventListener("click", async () => { await marcarLeidas(avisosSinLeer.map((a) => a.id)); vistaAlertas(); });
-      document.querySelectorAll("#al-avisos .alerta").forEach((el) => el.addEventListener("click", async () => {
-        await marcarLeidas([Number(el.dataset.id)]);
-        if (el.dataset.task) abrirTarea(Number(el.dataset.task)); else vistaAlertas();
-      }));
-    }
-    $("#al-historial").addEventListener("click", () => { S.verHistorialAlertas = !S.verHistorialAlertas; vistaAlertas(); });
+  // ---------- Avisos: asignaciones, comentarios, vencimientos… ----------
+  function vistaAvisos() {
+    const sinLeer = S.alertas.filter((a) => !a.read_at);
+    $("#contenido").innerHTML = `
+      <div class="titulo-fila">
+        <h1>🔔 Avisos</h1>
+        ${sinLeer.length ? `<button class="btn sm" id="av-todos">Marcar todos como leídos (${sinLeer.length})</button>` : ""}
+      </div>
+      <div class="lista">${S.alertas.map((a) => `
+        <div class="alerta ${a.read_at ? "leida" : ""} k-${a.kind}" data-id="${a.id}" data-task="${a.task_id ?? ""}">
+          <span class="ico">${iconoAlerta[a.kind] || "🔔"}</span>
+          <div><div class="msg">${esc(a.message)}</div>
+            <div class="cuando">${fFechaHora(a.created_at)}${a.actor ? " · " + esc(nombre(a.actor)) : ""}</div></div>
+          ${a.read_at ? "" : '<span class="punto" title="Sin leer"></span>'}
+        </div>`).join("") || '<div class="vacio">No hay avisos.</div>'}</div>
+      <div class="card ajustes">
+        <h2>Aviso previo</h2>
+        <label style="margin:0">Avisarme antes de que venzan las tareas que tengo asignadas
+          <select id="al-dias" style="max-width:260px">
+            ${[[0, "el mismo día que vencen"], [1, "1 día antes"], [2, "2 días antes"], [3, "3 días antes"], [5, "5 días antes"], [7, "7 días antes"]]
+              .map(([v, l]) => `<option value="${v}" ${S.yo.remind_days === v ? "selected" : ""}>${l}</option>`).join("")}
+          </select>
+        </label>
+      </div>`;
+    $("#av-todos")?.addEventListener("click", async () => { await marcarLeidas(sinLeer.map((a) => a.id)); vistaAvisos(); });
+    document.querySelectorAll("#contenido .alerta").forEach((el) => el.addEventListener("click", async () => {
+      await marcarLeidas([Number(el.dataset.id)]);
+      if (el.dataset.task) abrirTarea(Number(el.dataset.task)); else vistaAvisos();
+    }));
     $("#al-dias").addEventListener("change", async (ev) => {
       const dias = Number(ev.target.value);
       const { error } = await sb.from("profiles").update({ remind_days: dias }).eq("id", S.yo.id);
@@ -985,7 +1006,7 @@
 
   // ---------- Admin: usuarios ----------
   function vistaUsuarios() {
-    if (S.yo.role !== "admin") { location.hash = "#/inicio"; return; }
+    if (S.yo.role !== "admin") { location.hash = "#/mi-dia"; return; }
     const filas = [...S.perfiles].sort((a, b) => a.active - b.active || a.full_name.localeCompare(b.full_name)).map((p) => `
       <tr data-id="${p.id}">
         <td><input class="u-nombre" value="${esc(p.full_name)}"></td>
@@ -1043,7 +1064,7 @@
 
   // ---------- Admin: categorías ----------
   function vistaCategorias() {
-    if (S.yo.role !== "admin") { location.hash = "#/inicio"; return; }
+    if (S.yo.role !== "admin") { location.hash = "#/mi-dia"; return; }
     const uso = (id) => S.tareas.filter((t) => t.category_id === id).length;
     $("#contenido").innerHTML = `
       <h1>Categorías</h1>
